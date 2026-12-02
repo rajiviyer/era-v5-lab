@@ -45,8 +45,8 @@ def test_indic_panel_band_matches_the_alarm():
 
 def test_position_panel_uses_the_bits_per_byte_formula():
     sql = _sql(POSITION)
-    assert ("sumIf(value, name = 'train/ce_loss') * sumIf(value, name = 'train/scored_tokens') / "
-            "(sumIf(value, name = 'train/utf8_bytes') * ln(2))") in sql
+    assert "GROUP BY run_id, step, rank" in sql
+    assert "sum(nll) / (log(2) * sum(bytes))" in sql
     assert "name = 'data_tokens_seen'" in sql
 
 
@@ -76,6 +76,9 @@ def test_panel_sql_on_clickhouse():
                             ("lane_share_tokens.indic", share), ("data_tokens_seen", 100.0 * step),
                             ("train/ce_loss", 2.0), ("train/scored_tokens", 90.0), ("train/utf8_bytes", 400.0)):
             rows.append({"run_id": run, "step": step, "time": "2026-11-28 00:00:00.000", "name": name, "value": value})
+    for rank, loss, tokens, byte_count in ((0, 2.0, 10, 20), (1, 4.0, 30, 60)):
+        for name, value in (("train/ce_loss", loss), ("train/scored_tokens", tokens), ("train/utf8_bytes", byte_count)):
+            rows.append({"run_id": run, "step": 61, "rank": rank, "time": "2026-11-28 00:00:00.000", "name": name, "value": value})
     try:
         _ch("INSERT INTO metrics_raw FORMAT JSONEachRow", "\n".join(map(json.dumps, rows)).encode())
 
@@ -88,8 +91,10 @@ def test_panel_sql_on_clickhouse():
         assert math.isclose(mean[50], 0.08) and math.isclose(mean[60], 40 * 0.08 / 50)  # 10 zero batches in the window
         assert {name for _, name, _ in query(LANES)} == {f"{run} english", f"{run} indic"}
         pos = query(POSITION)
-        bpb = [v for _, name, v in pos if name.endswith("training bits per byte")]
+        bpb = [v for step, name, v in pos if step <= 60 and name.endswith("training bits per byte")]
         assert len(bpb) == 60 and all(math.isclose(v, 2.0 * 90 / (400 * math.log(2))) for v in bpb)
+        assert math.isclose(next(v for step, name, v in pos if step == 61 and name.endswith("training bits per byte")),
+                            (2 * 10 + 4 * 30) / (80 * math.log(2)))
         seen = {s: v for s, name, v in pos if name.endswith("tokens seen")}
         assert seen[60] == 6000.0
     finally:

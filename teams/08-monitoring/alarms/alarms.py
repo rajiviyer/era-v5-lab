@@ -227,7 +227,7 @@ class AlarmMonitor:
             elif c["evaluated"] == 0:
                 status = "not_evaluated"
                 reason = {
-                    "moe_routing": "expert_load is present but never readable per layer (expected {layer: [loads]})",
+                    "moe_routing": "expert_load is present but never readable per layer (expected a layer mapping or list of lists)",
                     "spike_score": f"fewer than {self.min_window} clean values, so the trailing window never filled",
                     "ema_z": f"fewer than {self.ema_warmup} warm-up values",
                     "throughput_drop": "fewer than 20 clean values for the baseline",
@@ -455,7 +455,14 @@ class AlarmMonitor:
         if "expert_load" in metrics:
             self._saw("moe_routing", step)
             raw_load = metrics["expert_load"]
-            layers = raw_load if isinstance(raw_load, dict) else {"all": raw_load}
+            if hasattr(raw_load, "tolist"):
+                raw_load = raw_load.tolist()
+            if isinstance(raw_load, dict):
+                layers = raw_load
+            elif isinstance(raw_load, (list, tuple)) and raw_load and isinstance(raw_load[0], (list, tuple)):
+                layers = {f"layer_{i}": loads for i, loads in enumerate(raw_load)}
+            else:
+                layers = {"all": raw_load}
             if "expert_load" in nonfinite_names:
                 layers = dict.fromkeys(layers)  # treat every layer in this row as invalid
             for layer, loads in layers.items():

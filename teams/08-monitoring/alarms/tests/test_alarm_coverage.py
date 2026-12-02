@@ -54,11 +54,10 @@ def test_spike_score_before_its_window_fills_is_not_evaluated():
     assert feed([(s, {"loss_ntp": 3.0}) for s in range(150)])["spike_score"]["status"] == "evaluated"
 
 
-def test_moe_list_of_lists_is_not_readable():
+def test_moe_list_of_lists_is_readable():
     rows = [(s, {"expert_load": [[0.5, 0.5], [0.9, 0.1]]}) for s in range(0, 500, 50)]
     info = feed(rows, moe_patience=1)["moe_routing"]
-    assert info["status"] == "not_evaluated" and info["rows_with_input"] == 10 and info["rows_evaluated"] == 0
-    assert "never readable per layer" in info["reason"]
+    assert info["status"] == "evaluated" and info["rows_with_input"] == 10 and info["rows_evaluated"] == 10
 
 
 def test_moe_sparse_logging_cannot_reach_its_patience():
@@ -116,7 +115,7 @@ def test_cli_coverage_file_and_unchanged_stdout(tmp_path):
 
 def test_dryrun2_raw_log_moe_routing_could_not_evaluate(tmp_path):
     """The replay TSAI asked for: dry run 2's raw log, as #869 recorded it. moe_routing must read 'could not evaluate'
-    (expert_load is a list of per-layer lists), not 'ok'; docs/events_expert_load_w5.md section 4."""
+    because sparse samples do not satisfy consecutive-step patience."""
     if not DRYRUN2.exists():
         pytest.skip("dry run 2 record not in this checkout")
     cov_file = tmp_path / "cov.jsonl"
@@ -124,9 +123,20 @@ def test_dryrun2_raw_log_moe_routing_could_not_evaluate(tmp_path):
     assert out.returncode == 0
     cov = {r["rule"]: r for r in map(json.loads, cov_file.read_text(encoding="utf-8").splitlines())}
     moe = cov["moe_routing"]
-    assert moe["status"] == "not_evaluated" and moe["rows_with_input"] == 24 and moe["rows_evaluated"] == 0
-    assert "never readable per layer" in moe["reason"]
+    assert moe["status"] == "not_evaluated" and moe["rows_with_input"] == 24 and moe["rows_evaluated"] == 24
+    assert "needs 1000 in a row" in moe["reason"]
     assert cov["indic_share"]["status"] == "not_evaluated"  # the raw log has no composition
     assert [cov[r]["status"] for r in ("non_finite", "spike_score", "throughput_drop")] == ["evaluated"] * 3
     fired = {json.loads(x)["rule"] for x in out.stdout.splitlines()}
     assert fired == {"spike_score", "throughput_drop"}
+
+
+def test_dryrun2_expert_load_is_readable_and_fires_at_patience_one():
+    if not DRYRUN2.exists():
+        pytest.skip("dry run 2 record not in this checkout")
+    with DRYRUN2.open(encoding="utf-8") as f:
+        row = next(r for r in map(json.loads, f) if r.get("expert_load"))
+    mon = AlarmMonitor(moe_patience=1)
+    hits = mon.step(row["step"], expert_load=row["expert_load"])
+    assert mon.coverage()["moe_routing"]["status"] == "evaluated"
+    assert any(a["rule"] == "moe_routing" for a in hits)

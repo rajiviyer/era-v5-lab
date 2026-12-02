@@ -98,7 +98,8 @@ class _StubbedEvalLagMonitor(eval_lag.EvalLagMonitor):
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """Hash logical JSONL bytes consistently across LF and CRLF checkouts."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _load_enriched(metrics_path: Path) -> list[dict]:
@@ -220,7 +221,7 @@ def run_all_replays(
     )
     dead_layer = [0.0] + [1.0 / (n_experts - 1)] * (n_experts - 1)
     for idx in range(len(moe_rows) - 3, len(moe_rows)):
-        moe_rows[idx]["expert_load"] = {"layer_0": list(dead_layer)}
+        moe_rows[idx]["expert_load"] = [list(dead_layer)]
     moe_events = [
         e for e in _replay(moe_rows, AlarmMonitor(moe_patience=OPTIN_THRESHOLDS["moe_patience_injected"]))
         if e["rule"] == "moe_routing"
@@ -251,7 +252,7 @@ def run_all_replays(
         events_by_rule["eval_lag"] = {**lag_events[0], "source": "injected_tier_a_stall"}
 
     return {
-        "metrics_file": str(metrics_path.relative_to(REPO)),
+        "metrics_file": metrics_path.relative_to(REPO).as_posix(),
         "metrics_sha256": _sha256(metrics_path),
         "steps": len(rows),
         "natural_count": len(natural_events),

@@ -10,7 +10,7 @@ record (#869). Panels are in `grafana/private_v1.json`.
 | Part | Where | What it does |
 |---|---|---|
 | `--commits` input | `clickhouse/load_run_events.py` | Reads Team 07's `commits.jsonl` (`ckpt/ckpt.py`): one `checkpoint` row per commit, with its real commit time; a rise in `epoch` (a new attempt took over the run) is a `restart` row. For runs with no event files, such as dry run 2. Store paths are not stored. |
-| Panel 32 | infra health per run | Checkpoint and restart columns now count when either event files or `commits.jsonl` were loaded (blank only when neither was). |
+| Panel 32 | infra health per run | Checkpoint counts accept event files or `commits.jsonl`. Restart counts require the event stream; commits alone leave them blank. |
 | Panel 39 | Alarm state per rule | Every `alarms.py` rule for each run whose alarms were loaded: **fired** (hits, first and last step, severity), **ok** (evaluated the data, did not fire), **could not evaluate** (input missing, unreadable, or too few consecutive steps for its patience; with the reason), **off** (disabled by default) or **not recorded** (alarms loaded without `alarms.py --coverage`). See section 5. |
 | Panel 40 | Events list | Checkpoints, restarts and alarm hits in step order, with the training loss (`loss_ntp`) at that step. |
 | Panel 42 | Expert load distribution, layer `$layer` | Each expert's share of its layer's picks per logged step, with the even share (1 / experts) dashed. |
@@ -57,31 +57,27 @@ At step 50 the busiest expert in every layer takes 47% to 50% of its layer's pic
 step 600 on 8% to 16% (table above). The run's own alarms did not show this (section 4). Model design detail (layer and
 expert counts) is left to TSAI's architecture notes; this file gives shares only.
 
-## 4. Finding: `moe_routing` is blind on dry run 2's `expert_load`
+## 4. MoE coverage on dry run 2
 
-`alarms.py` rule 5 (`moe_routing`) did not fire on dry run 2, although at step 50 every layer's MaxVio was far over its
-limit of 1.0 (the busiest expert had about half of the picks). Two reasons, both reproduced on the record:
+The monitor accepts both a layer-to-loads mapping and the trainer's list of
+per-layer lists. Dry run 2 has expert-load samples at 24 sparse steps. The
+monitor evaluates these values, but its default patience requires 1,000
+consecutive steps and the gaps reset the streak. Coverage is therefore **could
+not evaluate** at the configured patience, rather than a clean pass. With
+`moe_patience=1`, a real recorded row is evaluated and can fire; the test in
+`alarms/tests/test_alarm_coverage.py` checks this. The unified replay injects
+three consecutive list-of-lists rows to demonstrate the alarm separately.
 
-| `expert_load` passed as | `moe_patience` | `moe_routing` hits |
-|---|---:|---:|
-| as logged: a list of 8 per-layer lists | 1 | **0** |
-| the same data as `{layer: list}` | 1 | **113** (from step 50, every layer over the limit) |
-| the same data as `{layer: list}` | 2 | **0** |
+With patience 1, the raw run yields 113 `moe_routing` warnings, starting at
+step 50, where every layer exceeds the MaxVio limit. Reproduce from the repo root:
 
-1. **Format.** The rule treats only a dict as per-layer data. A list of lists becomes one "layer" whose values are
-   lists; they fail the number check and the streak resets on every row, so nothing is ever evaluated.
-2. **Sparse logging.** A gap in step numbers (`step != last + 1`) resets the streak. With `expert_load` every 50 steps
-   the streak never passes 1, so any `moe_patience` above 1 cannot fire.
+```bash
+python -I teams/08-monitoring/alarms/alarms.py --jsonl teams/05-architecture/results/dryrun2-1234/metrics.jsonl --moe-patience 1 > moe-alarms.jsonl
+python -c "import json; a=[x for x in map(json.loads,open('moe-alarms.jsonl')) if x['rule']=='moe_routing']; print(len(a), min(x['step'] for x in a), sum(x['step']==50 for x in a))"
+```
 
-So `moe_routing` did not "pass" on this run: it could not see the data. Panel 39 now shows that as its own state,
-**could not evaluate** (section 5), instead of "ok". The fix belongs
-in `alarms.py` (accept a list of per-layer lists; count consecutive *logged* rows, not consecutive steps). It is reported
-to the alarm owners rather than changed here, because it changes the rule's behaviour for every replay.
-
-**Alarm owners' answer so far:** the unified dry run 2 replay, [#990](https://github.com/theschoolofai/era-v5-lab/pull/990)
-(`alarms/replay_dryrun2_all_alarms.py`), records **0** `moe_routing` firings on the unmodified log and shows the rule fire
-only on injected `{layer: list}` rows on 3 consecutive steps (1,219 to 1,221), which matches both reasons above.
-`alarms.py` itself is unchanged as of main `b1e4771a` (30 Nov 2026); this line links the fix when it lands.
+The command prints `113 50 8`. With this run's 50-step logging cadence, a
+patience above 1 cannot fire: missing steps reset the streak.
 
 ## 5. Three alarm states: ok, fired, could not evaluate
 
@@ -104,12 +100,12 @@ Dry run 2's raw log (#869), as panel 39 shows it:
 | spike_score | fired (page, step 1,184) | 1,122 | |
 | ema_z | off | 0 | off by default |
 | throughput_drop | fired (warn, step 226) | 1,201 | |
-| moe_routing | **could not evaluate** | 0 of 24 rows with `expert_load` | expert_load is present but never readable per layer (expected {layer: [loads]}) |
+| moe_routing | **could not evaluate** | 24 rows with `expert_load` | samples are sparse; consecutive-step patience is not met |
 | static_bound | off | 0 | off by default |
 | val_regression | off | 0 | off by default |
 | indic_share | **could not evaluate** | 0 | no row has indic_share (the raw log has no composition) |
 
-The second reason in section 4 shows up too: with `expert_load` as `{layer: list}` but logged every 50 steps, a
+As section 4 explains, sparse logging also shows up here: with `expert_load` logged every 50 steps, a
 `moe_patience` above 1 reads "could not evaluate: at most 1 consecutive steps; it needs N in a row".
 Tests: `alarms/tests/test_alarm_coverage.py` (including the raw dry run 2 replay) and
 `grafana/test_private_events_expert_panels.py::test_dryrun2_raw_log_shows_moe_routing_could_not_evaluate` (end to end on

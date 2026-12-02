@@ -43,8 +43,8 @@ def test_panels_and_layer_variable():
 
 def test_panel_32_counts_commits_as_well_as_events():
     sql = _panels()[32]["targets"][0]["rawSql"]
-    assert sql.count("countIf(event IN ('events.loaded', 'commits.loaded')) = 0") == 4
-    assert "countIf(event = 'events.loaded') = 0" not in sql
+    assert sql.count("countIf(event IN ('events.loaded', 'commits.loaded')) = 0") == 2
+    assert sql.count("countIf(event = 'events.loaded') = 0") == 2
 
 
 def test_even_share_line_is_dashed():
@@ -119,8 +119,12 @@ def test_panel_sql_on_clickhouse():
         assert state["moe_routing"]["state"] == "could not evaluate"
         assert state["moe_routing"]["reason"] == "test: never readable"
         old = {r["rule"]: r["state"] for r in _rows(_sql(ALARM_STATE), f"{run}-old")}
-        assert set(old.values()) == {"not recorded"} and len(old) == 8
-        assert len(state) == 8
+        assert set(old.values()) == {"not recorded"} and len(old) == 9
+        assert len(state) == 9
+
+        health = _rows(_sql(32), run)[0]
+        assert int(health["checkpoints"]) == 1
+        assert health["restarts"] is None and health["failed_restores"] is None
 
         ev = _rows(_sql(EVENTS), run)
         assert [(int(r["step"]), r["kind"]) for r in ev] == [(50, "alarm"), (100, "checkpoint"), (120, "alarm"), (180, "alarm")]
@@ -162,7 +166,7 @@ def test_dryrun2_raw_log_shows_moe_routing_could_not_evaluate(tmp_path):
     try:
         state = {r["rule"]: r for r in _rows(_sql(ALARM_STATE), run)}
         assert state["moe_routing"]["state"] == "could not evaluate"
-        assert "never readable per layer" in state["moe_routing"]["reason"]
+        assert "needs 1000 in a row" in state["moe_routing"]["reason"]
         assert state["indic_share"]["state"] == "could not evaluate"
         assert state["spike_score"]["state"] == "fired" and state["throughput_drop"]["state"] == "fired"
         assert state["non_finite"]["state"] == "ok"

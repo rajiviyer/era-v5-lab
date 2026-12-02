@@ -5,7 +5,14 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from replay_dryrun2_all_alarms import ALL_RULES, run_all_replays
+from replay_dryrun2_all_alarms import ALL_RULES, _sha256, run_all_replays
+
+
+def test_input_hash_is_independent_of_checkout_line_endings(tmp_path):
+    lf, crlf = tmp_path / "lf.jsonl", tmp_path / "crlf.jsonl"
+    lf.write_bytes(b'{"step": 1}\n{"step": 2}\n')
+    crlf.write_bytes(lf.read_bytes().replace(b"\n", b"\r\n"))
+    assert _sha256(lf) == _sha256(crlf)
 
 
 def test_all_nine_team8_alarms_fire_once_on_dryrun2_replay():
